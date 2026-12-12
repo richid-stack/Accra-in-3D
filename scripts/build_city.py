@@ -41,6 +41,10 @@ LAYERS = {
     "Swimming pools": ("06_Sports_Leisure", "ortho"),
     "Substations": ("07_Utilities", "keep"),
 }
+# The GLB stacks these layers at different heights (so they print in relief). In a city they all lie on the
+# ground, so flatten each to a tiny offset above Z=0 (metres) and drop its side/under faces.
+FLATTEN = {"Water": 0.01, "Paved areas": 0.02, "Sports fields": 0.025, "Sports courts": 0.03,
+           "Swimming pools": 0.035, "Trails": 0.04, "Roads": 0.05}
 # Placeholder wall colours (sRGB) typical of Accra render/paint, with weights
 WALL_PALETTE = [((0.93, 0.89, 0.78), 5), ((0.90, 0.90, 0.88), 5), ((0.90, 0.82, 0.58), 2),
                 ((0.78, 0.50, 0.36), 2), ((0.80, 0.70, 0.55), 3), ((0.63, 0.75, 0.82), 1),
@@ -122,6 +126,24 @@ def clear_custom_normals(obj):
     obj.data.update()
 
 
+def face_islands(me):
+    """Label each triangle with the connected piece (shared corner positions) it belongs to."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    loop_vi = np.empty(len(me.loops), np.int32)
+    me.loops.foreach_get("vertex_index", loop_vi)
+    co = np.empty(len(me.vertices) * 3, np.float32)
+    me.vertices.foreach_get("co", co)
+    q = np.round(co.reshape(-1, 3).astype(np.float64) / 1e-3).astype(np.int64)
+    _, inv = np.unique(q, axis=0, return_inverse=True)
+    inv = inv.ravel()
+    tri = inv[loop_vi].reshape(-1, 3)
+    k = int(inv.max()) + 1
+    g = coo_matrix((np.ones(len(tri) * 2), (np.r_[tri[:, 0], tri[:, 1]], np.r_[tri[:, 1], tri[:, 2]])), shape=(k, k))
+    n_comp, lab = connected_components(g, directed=False)
+    return lab[tri[:, 0]], n_comp, loop_vi
+
+
 def link_only(obj, coll):
     for c in list(obj.users_collection):
         c.objects.unlink(obj)
@@ -193,6 +215,33 @@ def main():
         bm.free()
         me.update()
         log(f"terrain: removed {len(kill)} base faces")
+
+    # ---- flatten print-stacked surface layers onto the ground
+    for name, offset in FLATTEN.items():
+        if name not in meshes:
+            continue
+        me = meshes[name].data
+        bm = bmesh.new()
+        bm.from_mesh(me)
+        bm.faces.ensure_lookup_table()
+        before = len(bm.faces)
+        bmesh.ops.delete(bm, geom=[f for f in bm.faces if f.normal.z < 0.5], context="FACES")
+        for v in bm.verts:
+            v.co.z = offset
+        bm.to_mesh(me)
+        bm.free()
+        me.update()
+        # Overlapping features (road ribbons crossing at junctions...) would be exactly coplanar, which makes
+        # Cycles render them black. Give every separate piece its own random height of 0-2 cm instead.
+        face_lab, n_pieces, loop_vi = face_islands(me)
+        jit = np.random.default_rng(11).uniform(0.0, 0.02, n_pieces)
+        co = np.empty(len(me.vertices) * 3, np.float32)
+        me.vertices.foreach_get("co", co)
+        co = co.reshape(-1, 3)
+        co[loop_vi, 2] = offset + np.repeat(jit[face_lab], 3)
+        me.vertices.foreach_set("co", co.ravel())
+        me.update()
+        log(f"flattened {name}: {before} -> {len(me.polygons)} faces ({n_pieces} pieces) at z={offset:.3f}-{offset + 0.02:.3f} m")
 
     # ---- ortho image + materials
     ortho_img = None
@@ -317,7 +366,7 @@ def main():
         return co
 
     cam_top = add_cam("CAM_TopDown", (0, 0, 4000), ortho_scale=2 * half_x)
-    cam_obl = add_cam("CAM_Oblique", (-1250, -1950, 1250), target=(150, 250, 0), lens=24)
+    cam_obl = add_cam("CAM_Oblique", (-1150, -1750, 1150), target=(0, 0, 0), lens=28)
 
     # ---- save
     blend = out / "accra_city.blend"

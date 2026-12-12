@@ -121,30 +121,27 @@ def discover(bbox, max_gsd):
 def paint(candidate_path, dst_rgb, dst_filled, dst_transform):
     """Warp one raster into the destination grid; fill only still-empty pixels."""
     import rasterio
-    from rasterio.enums import Resampling
-    from rasterio.warp import reproject
+    from rasterio.enums import ColorInterp, Resampling
+    from rasterio.vrt import WarpedVRT
 
     h, w = dst_filled.shape
     with rasterio.Env(GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR", CPL_VSIL_CURL_ALLOWED_EXTENSIONS=".tif,.tiff",
-                      GDAL_HTTP_MAX_RETRY="3", GDAL_HTTP_RETRY_DELAY="2"):
+                      GDAL_HTTP_MAX_RETRY="3", GDAL_HTTP_RETRY_DELAY="2", GDAL_HTTP_MULTIRANGE="YES",
+                      GDAL_CACHEMAX=512):
         with rasterio.open(candidate_path) as src:
-            nb = src.count
-            if nb < 3:
-                raise ValueError(f"needs >=3 bands, has {nb}")
-            tmp = np.zeros((3, h, w), np.uint8)
-            for i in range(3):
-                reproject(source=rasterio.band(src, i + 1), destination=tmp[i], dst_transform=dst_transform,
-                          dst_crs="EPSG:4326", resampling=Resampling.bilinear)
-            valid = np.zeros((h, w), np.uint8)
-            if nb >= 4:  # alpha band
-                reproject(source=rasterio.band(src, 4), destination=valid, dst_transform=dst_transform,
-                          dst_crs="EPSG:4326", resampling=Resampling.nearest)
-                valid = valid > 0
-            else:
-                ones = np.ones((src.height, src.width), np.uint8)
-                reproject(source=ones, destination=valid, src_transform=src.transform, src_crs=src.crs,
-                          dst_transform=dst_transform, dst_crs="EPSG:4326", resampling=Resampling.nearest)
-                valid = (valid > 0) & (tmp.max(axis=0) > 0)  # pure black == nodata
+            if src.count < 3:
+                raise ValueError(f"needs >=3 bands, has {src.count}")
+            # A WarpedVRT only ever reads/allocates the destination window (never source-sized arrays),
+            # so continent-scale mosaics are fine.
+            src_has_alpha = ColorInterp.alpha in src.colorinterp
+            vrt = WarpedVRT(src, crs="EPSG:4326", transform=dst_transform, width=w, height=h,
+                            resampling=Resampling.bilinear, add_alpha=not src_has_alpha)
+            with vrt:
+                tmp = vrt.read(indexes=[1, 2, 3])
+                valid = tmp.max(axis=0) > 0  # pure black == nodata
+                if ColorInterp.alpha in vrt.colorinterp:  # footprint + source transparency
+                    valid &= vrt.read(vrt.colorinterp.index(ColorInterp.alpha) + 1) > 0
+    tmp = tmp.astype(np.uint8)
     take = valid & ~dst_filled
     for i in range(3):
         dst_rgb[take, i] = tmp[i][take]

@@ -54,6 +54,42 @@ def test_mosaic_alignment(tmp):
     print(f"ok  mosaic alignment ({wd}x{h}px, coverage {cov:.1%}, marker at centre, N up, E right)")
 
 
+def test_alpha_priority_and_fill(tmp):
+    """Priority raster with transparent pixels must leave holes that a later raster fills;
+    memory must not scale with source size (regression: 44 GiB allocation on a huge mosaic)."""
+    import rasterio
+    from rasterio.transform import from_bounds
+    from rasterio.warp import transform_bounds
+    from PIL import Image
+
+    w, s, e, n = bbox_wsen(read_meta(GLB))
+    x0, y0, x1, y1 = transform_bounds("EPSG:4326", "EPSG:32630", w - 0.003, s - 0.003, e + 0.003, n + 0.003)
+    size = 1200
+    tr = from_bounds(x0, y0, x1, y1, size, size)
+    a = np.zeros((4, size, size), np.uint8)
+    a[:3] = np.array([0, 200, 0], np.uint8)[:, None, None]
+    a[3, :, : size // 2] = 255  # opaque only in the west half
+    b = np.zeros((3, size, size), np.uint8)
+    b[:] = np.array([0, 0, 200], np.uint8)[:, None, None]
+    paths = []
+    for name, arr in (("a.tif", a), ("b.tif", b)):
+        p = tmp / name
+        with rasterio.open(p, "w", driver="GTiff", height=size, width=size, count=arr.shape[0], dtype="uint8",
+                           crs="EPSG:32630", transform=tr, photometric="RGB",
+                           alpha="YES" if arr.shape[0] == 4 else None) as dst:
+            dst.write(arr)
+        paths.append(str(p))
+    out = tmp / "ortho2.jpg"
+    subprocess.run([sys.executable, str(ROOT / "scripts" / "fetch_ortho.py"), "--glb", str(GLB), "--out", str(out),
+                    "--resolution", "4", "--local-tif", paths[0], "--local-tif", paths[1]], check=True, capture_output=True)
+    img = np.asarray(Image.open(out).convert("RGB")).astype(int)
+    h, wd, _ = img.shape
+    west, east = img[h // 2, wd // 4], img[h // 2, 3 * wd // 4]
+    assert west[1] > 150 and west[2] < 60, f"west should come from the opaque green raster: {west}"
+    assert east[2] > 150 and east[1] < 60, f"east should be filled from the second raster: {east}"
+    print("ok  alpha raster leaves holes that the next-best raster fills")
+
+
 def test_discovery_parsing():
     legacy = {"results": [
         {"_id": "a", "uuid": "https://x/a.tif", "gsd": 0.1, "title": "A", "acquisition_end": "2023-05-01T00:00:00Z"},
@@ -140,6 +176,7 @@ if __name__ == "__main__":
         test_discovery_survives_failures()
         test_thinning()
         test_mosaic_alignment(d)
+        test_alpha_priority_and_fill(d)
         test_contact_sheets(d)
         test_mapillary_without_token(d)
     print("ALL PASSED")
