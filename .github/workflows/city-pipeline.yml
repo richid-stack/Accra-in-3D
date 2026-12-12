@@ -1,0 +1,163 @@
+name: Accra reference photos + Blender build
+
+# Run it from the Actions tab (Run workflow), or push any commit to the `run-now` branch.
+# A short report (logs, coverage, thumbnails, preview renders) is published to the `run-reports` branch.
+
+on:
+  workflow_dispatch:
+    inputs:
+      resolution:
+        description: Aerial image resolution, metres per pixel (smaller = sharper, bigger file)
+        default: "0.5"
+      max_street_images:
+        description: Most street photos to download
+        default: "1500"
+      render_previews:
+        description: Also render preview images in Blender
+        type: boolean
+        default: true
+  push:
+    branches: [run-now]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  fetch:
+    name: Download reference images
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements-fetch.txt
+      - run: pip install -r requirements-fetch.txt
+      - run: mkdir -p logs reference
+
+      - name: Offline self-test of the fetch scripts
+        continue-on-error: true
+        run: python tests/test_fetchers.py 2>&1 | tee logs/selftest.log
+
+      - name: Aerial imagery (OpenAerialMap, Sentinel-2 fallback)
+        continue-on-error: true
+        env:
+          RES: ${{ inputs.resolution || '0.5' }}
+        run: python scripts/fetch_ortho.py --glb model/accra.glb --out reference/ortho.jpg --resolution "$RES" 2>&1 | tee logs/fetch_ortho.log
+
+      - name: Street photos (Mapillary)
+        continue-on-error: true
+        env:
+          MAPILLARY_TOKEN: ${{ secrets.MAPILLARY_TOKEN }}
+          MAXIMG: ${{ inputs.max_street_images || '1500' }}
+        run: python scripts/fetch_mapillary.py --glb model/accra.glb --outdir reference/street --max-images "$MAXIMG" 2>&1 | tee logs/fetch_mapillary.log
+
+      - name: Contact sheets
+        continue-on-error: true
+        run: python scripts/make_contact_sheets.py --street reference/street --out reference/contact_sheets 2>&1 | tee logs/contact_sheets.log
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reference-images
+          path: reference/
+          retention-days: 3
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs-fetch
+          path: logs/
+          retention-days: 3
+          if-no-files-found: warn
+
+  build:
+    name: Build in Blender
+    needs: fetch
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements-blender.txt
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: reference-images
+          path: reference/
+      - name: System libraries Blender needs
+        run: sudo apt-get update && sudo apt-get install -y libgl1 libxi6 libxxf86vm1 libxfixes3 libxrender1 libsm6 libxkbcommon0 || true
+      - run: pip install -r requirements-blender.txt
+      - run: mkdir -p logs
+
+      - name: Build the scene in Blender
+        env:
+          RENDER: ${{ github.event_name == 'workflow_dispatch' && inputs.render_previews == false && 'false' || 'true' }}
+        run: |
+          EXTRA=""
+          if [ "$RENDER" != "true" ]; then EXTRA="--no-render"; fi
+          ORTHO=""
+          if [ -f reference/ortho.jpg ]; then ORTHO="--ortho reference/ortho.jpg"; fi
+          python scripts/build_city.py --glb model/accra.glb $ORTHO --out build $EXTRA 2>&1 | tee logs/build_city.log
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: accra-blender
+          path: build/
+          retention-days: 14
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs-build
+          path: logs/
+          retention-days: 3
+          if-no-files-found: warn
+
+  report:
+    name: Publish run report
+    needs: [fetch, build]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install pillow
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          path: dl
+      - name: Assemble report
+        env:
+          FETCH: ${{ needs.fetch.result }}
+          BUILD: ${{ needs.build.result }}
+          RUN_ID: ${{ github.run_id }}
+        run: python scripts/make_report.py --dl dl --out report --fetch "$FETCH" --build "$BUILD" --run-id "$RUN_ID"
+      - name: Publish to the run-reports branch (single commit, overwritten each run)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          cd report
+          git init -q -b run-reports
+          git config user.name "github-actions"
+          git config user.email "actions@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Run report $RUN_ID"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" HEAD:run-reports

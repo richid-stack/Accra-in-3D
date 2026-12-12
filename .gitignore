@@ -1,0 +1,7 @@
+reference/
+build/
+logs/
+report/
+dl/
+__pycache__/
+*.blend1

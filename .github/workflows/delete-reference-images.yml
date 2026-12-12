@@ -1,0 +1,26 @@
+name: Delete reference images
+
+# One click to remove the downloaded reference images (aerial + street photos) from GitHub.
+# The Blender output artifact (accra-blender) is kept.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  purge:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete every reference-images artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          ids=$(gh api --paginate "repos/$REPO/actions/artifacts" --jq '.artifacts[] | select(.name=="reference-images") | .id')
+          if [ -z "$ids" ]; then echo "No reference-images artifacts found."; exit 0; fi
+          for id in $ids; do
+            gh api -X DELETE "repos/$REPO/actions/artifacts/$id" && echo "deleted artifact $id"
+          done
