@@ -4,13 +4,19 @@ Takes the TerraPrinter Accra model (`model/accra.glb`, 3 km x 3 km of central Ac
 and, on GitHub Actions:
 
 1. **Downloads reference images** of the same area
-   - aerial imagery from OpenAerialMap (Sentinel-2 10 m only as a gap filler)
-   - street-level photos from Mapillary, thinned to a few per 30 m cell, plus contact sheets for quick skimming
+   - aerial imagery from OpenAerialMap (Sentinel-2 10 m only as a gap filler); 0.3 m/pixel by default
+   - real terrain heights from the Copernicus 30 m elevation model
+   - street-level photos from Mapillary (needs a free token), thinned to a few per 30 m cell, plus Wikimedia Commons
+     photos (no token; many are indoor shots), with contact sheets for quick skimming
 2. **Builds the scene in real Blender** (the `bpy` module, headless) and saves `accra_city.blend`:
    - 1 unit = 1 metre, +X east, +Y north, ground at Z = 0, printable base removed
    - collections `01_Terrain` ... `07_Utilities`, objects named `ACC_*`, cameras and sun in `99_Setup`
-   - aerial image draped on ground, roads and roofs; each of the ~8,700 buildings gets a placeholder wall colour
-   - preview renders (top-down and oblique) and a `.glb` copy
+   - terrain follows the real elevation; roads and other ground layers are draped on it, buildings stand on it
+   - aerial image draped on ground, roads and roofs (with procedural grit for close-ups)
+   - each of the ~8,700 buildings gets a procedural facade: windows, storeys, frames, per-building colour
+   - the 899 tree positions become varied real-scale trees (7-14 m) instead of TerraPrinter's print symbols
+   - physical sky and sun, AgX tone mapping, denoised Cycles renders
+   - preview renders (top-down, oblique, eye-level street view) and a `.glb` copy (flat colours instead of procedural shaders)
 
 ## Run it
 
@@ -34,9 +40,12 @@ Nothing downloaded is committed to git; the images only live in the short-lived 
 ## Known limits
 
 - Building footprints and heights come from OpenStreetMap, so they are only as complete as the map. Roofs are flat.
-- The terrain in this GLB export is flat (no elevation). Re-export from TerraPrinter with elevation on if you need relief.
-- Wall colours are placeholders. Street photos are downloaded as reference for modelling real facades; they are not
-  projected onto walls automatically.
+- Terrain heights come from a 30 m model that also "sees" rooftops and treetops, so they are smoothed; centimetre-level
+  street detail (kerbs, steps) does not exist.
+- Facades are procedural (a plausible window grid, not each building's real windows or shopfronts). Street photos are
+  downloaded as reference for modelling real facades; they are not projected onto walls automatically.
+- Trees: OpenStreetMap lists only 899 individual trees, and they all get generic broadleaf shapes.
+- Eye-level views are limited by the 0.3 m aerial photo; real street-level ground detail needs street photos.
 - Aerial coverage depends on what OpenAerialMap holds for this area; `reference/coverage.json` lists what was used.
 
 Data credits: Map data (c) OpenStreetMap contributors (ODbL); elevation Copernicus DEM GLO-30 / Mapzen; model made with TerraPrinter;
