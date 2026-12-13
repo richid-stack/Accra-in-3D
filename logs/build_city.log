@@ -1,0 +1,106 @@
+[build_city] scale: horizontal x15001.9, vertical x10001.3; map 3000.4 x 3000.0 m; ground offset -50.01 m
+01:36:13 | INFO: Data are loaded, start creating Blender stuff
+01:36:13 | INFO: Blender create Mesh node 0
+01:36:13 | INFO: Blender create Mesh node 1
+01:36:15 | INFO: Blender create Mesh node 2
+01:36:15 | INFO: Blender create Mesh node 3
+01:36:15 | INFO: Blender create Mesh node 4
+01:36:15 | INFO: Blender create Mesh node 5
+01:36:15 | INFO: Blender create Mesh node 6
+01:36:15 | INFO: Blender create Mesh node 7
+01:36:15 | INFO: Blender create Mesh node 8
+01:36:15 | INFO: Blender create Mesh node 9
+01:36:15 | INFO: Blender create Mesh node 10
+01:36:15 | INFO: Blender create Mesh node 11
+01:36:15 | INFO: Blender create Mesh node 12
+01:36:15 | INFO: glTF import finished in 2.70s
+[build_city] terrain: removed 21876 base faces
+[build_city] flattened Water: 376 -> 90 faces (7 pieces) at z=0.010-0.030 m
+[build_city] flattened Paved areas: 2812 -> 892 faces (61 pieces) at z=0.020-0.040 m
+[build_city] flattened Sports fields: 72 -> 13 faces (5 pieces) at z=0.025-0.045 m
+[build_city] flattened Sports courts: 276 -> 46 faces (23 pieces) at z=0.030-0.050 m
+[build_city] flattened Swimming pools: 224 -> 49 faces (7 pieces) at z=0.035-0.055 m
+[build_city] flattened Trails: 1820 -> 402 faces (53 pieces) at z=0.040-0.060 m
+[build_city] flattened Roads: 44400 -> 9656 faces (1444 pieces) at z=0.050-0.070 m
+[build_city] dem: 300x300 cells, ground 0.0..46.9 m above sea level
+[build_city] draped Water on terrain (28135 faces)
+[build_city] draped Paved areas on terrain (8568 faces)
+[build_city] draped Sports fields on terrain (1388 faces)
+[build_city] draped Sports courts on terrain (466 faces)
+[build_city] draped Swimming pools on terrain (203 faces)
+[build_city] draped Trails on terrain (1738 faces)
+[build_city] draped Roads on terrain (79301 faces)
+[build_city] ortho: ortho.jpg 10001x10003
+/home/runner/work/Accra-in-3D/Accra-in-3D/scripts/build_city.py:318: DeprecationWarning: 'Material.use_nodes' is expected to be removed in Blender 6.0
+  m.use_nodes = True
+/home/runner/work/Accra-in-3D/Accra-in-3D/scripts/build_city.py:94: DeprecationWarning: 'Material.use_nodes' is expected to be removed in Blender 6.0
+  m.use_nodes = True
+/home/runner/work/Accra-in-3D/Accra-in-3D/scripts/build_city.py:224: DeprecationWarning: 'Material.use_nodes' is expected to be removed in Blender 6.0
+  m.use_nodes = True
+[build_city] buildings: 8692 separate buildings, 56488 roof faces
+[build_city] stood Buildings on the terrain
+[build_city] stood Monuments on the terrain
+[build_city] stood Old walls on the terrain
+[build_city] stood Substations on the terrain
+/home/runner/work/Accra-in-3D/Accra-in-3D/scripts/build_city.py:368: DeprecationWarning: 'Material.use_nodes' is expected to be removed in Blender 6.0
+  leaf.use_nodes = True
+[build_city] trees: 899 real-scale trees (7-14 m) at the OpenStreetMap tree positions
+/home/runner/work/Accra-in-3D/Accra-in-3D/scripts/build_city.py:769: DeprecationWarning: 'World.use_nodes' is expected to be removed in Blender 6.0
+  world.use_nodes = True
+/home/runner/work/Accra-in-3D/Accra-in-3D/scripts/build_city.py:469: DeprecationWarning: 'World.use_nodes' is expected to be removed in Blender 6.0
+  world.use_nodes = True
+[build_city] street camera at (-516, 667), clear view 500 m, street 606 m long
+Info: Saved as "accra_city.blend"
+[build_city] saved build/accra_city.blend 58.3 MB
+ERROR Draco is not available because library could not be found at /opt/hostedtoolcache/Python/3.13.18/x64/lib/python3.13/site-packages/bpy/lib/libbf_intern_draco_bridge.so
+ERROR MeshOptimizer is not available because library could not be found at /opt/hostedtoolcache/Python/3.13.18/x64/lib/python3.13/site-packages/bpy/lib/libbf_intern_meshopt_bridge.so
+01:36:21 | INFO: Starting glTF 2.0 export
+01:36:22 | INFO: Extracting primitive: ACC_Buildings_mesh
+01:36:22 | WARNING: The active Vertex Color will not be exported, as it is not used in the node tree of the material
+01:36:22 | INFO: Primitives created: 2
+01:36:22 | INFO: Extracting primitive: ACC_Monuments_mesh
+01:36:22 | INFO: Primitives created: 1
+01:36:22 | INFO: Extracting primitive: ACC_Old_walls_mesh
+01:36:22 | INFO: Primitives created: 1
+01:36:22 | INFO: Extracting primitive: ACC_Paved_areas_mesh
+01:36:22 | INFO: Primitives created: 1
+01:36:22 | INFO: Extracting primitive: ACC_Roads_mesh
+01:36:22 | INFO: Primitives created: 1
+01:36:22 | INFO: Extracting primitive: ACC_Sports_courts_mesh
+01:36:22 | INFO: Primitives created: 1
+01:36:22 | INFO: Extracting primitive: ACC_Sports_fields_mesh
+01:36:22 | INFO: Primitives created: 1
+01:36:22 | INFO: Extracting primitive: ACC_Substations_mesh
+01:36:22 | INFO: Primitives created: 1
+01:36:22 | INFO: Extracting primitive: ACC_Swimming_pools_mesh
+01:36:22 | INFO: Primitives created: 1
+01:36:22 | INFO: Extracting primitive: ACC_Terrain_mesh
+01:36:22 | INFO: Primitives created: 1
+01:36:22 | INFO: Extracting primitive: ACC_Trails_mesh
+01:36:22 | INFO: Primitives created: 1
+01:36:22 | INFO: Extracting primitive: TreeVariant_0
+01:36:22 | INFO: Primitives created: 2
+01:36:22 | INFO: Extracting primitive: TreeVariant_1
+01:36:22 | INFO: Primitives created: 2
+01:36:22 | INFO: Extracting primitive: TreeVariant_2
+01:36:22 | INFO: Primitives created: 2
+01:36:22 | INFO: Extracting primitive: TreeVariant_3
+01:36:22 | INFO: Primitives created: 2
+01:36:22 | INFO: Extracting primitive: TreeVariant_4
+01:36:22 | INFO: Primitives created: 2
+01:36:22 | INFO: Extracting primitive: TreeVariant_5
+01:36:22 | INFO: Primitives created: 2
+01:36:22 | INFO: Extracting primitive: ACC_Water_mesh
+01:36:22 | INFO: Primitives created: 1
+01:36:22 | INFO: Extracting primitive: Plane
+01:36:22 | INFO: Primitives created: 1
+01:36:23 | INFO: Finished glTF 2.0 export in 1.1508216857910156 s
+
+[build_city] exported glb 89.6 MB
+00:10.216  cycles           | WARNING CUEW initialization failed: Error opening the library
+05:22.506  render           | Saved: '/home/runner/work/Accra-in-3D/Accra-in-3D/build/preview_topdown.png'
+[build_city] rendered preview_topdown.png
+09:42.411  render           | Saved: '/home/runner/work/Accra-in-3D/Accra-in-3D/build/preview_oblique.png'
+[build_city] rendered preview_oblique.png
+13:42.657  render           | Saved: '/home/runner/work/Accra-in-3D/Accra-in-3D/build/preview_street.png'
+[build_city] rendered preview_street.png

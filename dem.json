@@ -1,0 +1,17 @@
+{
+  "bbox": [
+    -0.21044,
+    5.54245,
+    -0.18336,
+    5.56959
+  ],
+  "shape": [
+    300,
+    300
+  ],
+  "min_m": 0.0,
+  "max_m": 46.94397735595703,
+  "mean_m": 22.478458404541016,
+  "source": "earth-search",
+  "href": "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N05_00_W001_00_DEM/Copernicus_DSM_COG_10_N05_00_W001_00_DEM.tif"
+}

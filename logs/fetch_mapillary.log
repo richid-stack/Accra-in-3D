@@ -1,0 +1,1 @@
+MAPILLARY_TOKEN is not set - skipping street photos. Add a free Mapillary client token as the repo secret MAPILLARY_TOKEN to enable them.

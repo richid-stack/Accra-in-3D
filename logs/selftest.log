@@ -1,0 +1,13 @@
+ok  discovery: finest first, de-duplicated, coarse imagery dropped, Sentinel-2 as last resort
+ok  discovery: every source failing is logged, not fatal
+ok  thinning: <=2 per cell, >=90 deg apart, perspective preferred, distant cells kept
+ok  mosaic alignment (1000x1000px, coverage 100.0%, marker at centre, N up, E right)
+ok  alpha raster leaves holes that the next-best raster fills
+ok  elevation grid 300x300: north-up, centre 30.3 m (expected 30.3)
+3 geotagged Commons files inside the map area
+2 left after dropping archive scans, maps, logos and the like
+downloaded 2 photos to /tmp/tmpznznsmk6/commons
+ok  commons: bbox filter, author/licence captured, files written
+ok  contact sheets: 2 sheets for 30 photos
+ok  mapillary: no token -> clear message, exit 0
+ALL PASSED

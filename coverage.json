@@ -1,0 +1,37 @@
+{
+  "bbox": [
+    -0.21044,
+    5.54245,
+    -0.18336,
+    5.56959
+  ],
+  "size_px": [
+    10001,
+    10003
+  ],
+  "resolution_m": 0.3,
+  "discovery": [
+    "oam-legacy: 2 candidate(s)",
+    "oam-stac: 3 candidate(s)",
+    "sentinel-2: 1 candidate(s)"
+  ],
+  "used": [
+    {
+      "source": "oam-legacy",
+      "id": "5ea08d22411bed000568039c",
+      "title": "Maxar 2019 Accra Mosaic",
+      "href": "https://oin-hotosm-temp.s3.amazonaws.com/5ea05b54411bed0005680396/0/5ea05b54411bed0005680397.tif",
+      "gsd": 0.3,
+      "date": "2019-02-11",
+      "bbox": [
+        -0.538358,
+        5.387241,
+        0.173289,
+        5.879184
+      ],
+      "new_pixels": 100040003
+    }
+  ],
+  "failed": [],
+  "coverage_fraction": 1.0
+}

@@ -1,0 +1,6 @@
+bbox W=-0.21044 S=5.54245 E=-0.18336 N=5.56959  ->  10001x10003px at 0.3 m/px
+  oam-legacy: 2 candidate(s)
+  oam-stac: 3 candidate(s)
+  sentinel-2: 1 candidate(s)
+  oam-legacy  gsd=0.3   2019-02-11 +100040003 px  Maxar 2019 Accra Mosaic
+wrote reference/ortho.jpg  coverage 100.0%
