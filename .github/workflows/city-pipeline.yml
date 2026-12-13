@@ -8,7 +8,7 @@ on:
     inputs:
       resolution:
         description: Aerial image resolution, metres per pixel (smaller = sharper, bigger file)
-        default: "0.5"
+        default: "0.3"
       max_street_images:
         description: Most street photos to download
         default: "1500"
@@ -48,8 +48,16 @@ jobs:
       - name: Aerial imagery (OpenAerialMap, Sentinel-2 fallback)
         continue-on-error: true
         env:
-          RES: ${{ inputs.resolution || '0.5' }}
+          RES: ${{ inputs.resolution || '0.3' }}
         run: python scripts/fetch_ortho.py --glb model/accra.glb --out reference/ortho.jpg --resolution "$RES" 2>&1 | tee logs/fetch_ortho.log
+
+      - name: Terrain relief (Copernicus DEM)
+        continue-on-error: true
+        run: python scripts/fetch_dem.py --glb model/accra.glb --out reference 2>&1 | tee logs/fetch_dem.log
+
+      - name: Street photos (Wikimedia Commons, no token needed)
+        continue-on-error: true
+        run: python scripts/fetch_commons.py --glb model/accra.glb --outdir reference/commons 2>&1 | tee logs/fetch_commons.log
 
       - name: Street photos (Mapillary)
         continue-on-error: true
@@ -60,7 +68,9 @@ jobs:
 
       - name: Contact sheets
         continue-on-error: true
-        run: python scripts/make_contact_sheets.py --street reference/street --out reference/contact_sheets 2>&1 | tee logs/contact_sheets.log
+        run: |
+          python scripts/make_contact_sheets.py --street reference/street --out reference/contact_sheets 2>&1 | tee logs/contact_sheets.log
+          python scripts/make_contact_sheets.py --street reference/commons --out reference/contact_sheets_commons 2>&1 | tee -a logs/contact_sheets.log
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -108,7 +118,9 @@ jobs:
           if [ "$RENDER" != "true" ]; then EXTRA="--no-render"; fi
           ORTHO=""
           if [ -f reference/ortho.jpg ]; then ORTHO="--ortho reference/ortho.jpg"; fi
-          python scripts/build_city.py --glb model/accra.glb $ORTHO --out build $EXTRA 2>&1 | tee logs/build_city.log
+          DEM=""
+          if [ -f reference/dem.npy ]; then DEM="--dem reference/dem.npy"; fi
+          python scripts/build_city.py --glb model/accra.glb $ORTHO $DEM --out build --samples 64 --res 1600 $EXTRA 2>&1 | tee logs/build_city.log
 
       - uses: actions/upload-artifact@v4
         if: always()

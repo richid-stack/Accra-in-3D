@@ -161,6 +161,7 @@ def main():
 
     from PIL import Image
     from rasterio.transform import from_bounds
+    Image.MAX_IMAGE_PIXELS = None  # sharp mosaics are >100 megapixels
 
     meta = read_meta(args.glb)
     w, s, e, n = bbox_wsen(meta)
@@ -203,7 +204,7 @@ def main():
     else:
         rgb[~filled] = (158, 148, 128)  # neutral gap colour
         Image.fromarray(rgb).save(out, quality=92)
-        Image.fromarray((filled * 255).astype(np.uint8)).save(out.with_name("ortho_mask.png"))
+        Image.fromarray(filled.astype(np.uint8) * 255).save(out.with_name("ortho_mask.png"))
         print(f"wrote {out}  coverage {cover:.1%}")
     out.with_name("coverage.json").write_text(json.dumps(report, indent=2))
 

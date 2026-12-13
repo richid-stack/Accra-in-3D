@@ -90,6 +90,71 @@ def test_alpha_priority_and_fill(tmp):
     print("ok  alpha raster leaves holes that the next-best raster fills")
 
 
+def test_dem(tmp):
+    """Synthetic elevation raster: rises to the north and to the east. Row 0 of dem.npy must be north."""
+    import rasterio
+    from rasterio.transform import from_bounds
+
+    w, s, e, n = bbox_wsen(read_meta(GLB))
+    pad = 0.002
+    size = 400
+    tr = from_bounds(w - pad, s - pad, e + pad, n + pad, size, size)
+    lat = np.linspace(n + pad, s - pad, size)[:, None].repeat(size, 1)
+    lon = np.linspace(w - pad, e + pad, size)[None, :].repeat(size, 0)
+    arr = (10 + 1000 * (lat - s) + 500 * (lon - w)).astype(np.float32)
+    tif = tmp / "dem.tif"
+    with rasterio.open(tif, "w", driver="GTiff", height=size, width=size, count=1, dtype="float32", crs="EPSG:4326",
+                       transform=tr) as dst:
+        dst.write(arr, 1)
+    out = tmp / "dem_out"
+    subprocess.run([sys.executable, str(ROOT / "scripts" / "fetch_dem.py"), "--glb", str(GLB), "--out", str(out),
+                    "--local-tif", str(tif)], check=True, capture_output=True)
+    dem = np.load(out / "dem.npy")
+    h, wd = dem.shape
+    assert abs(h - 300) <= 2 and abs(wd - 300) <= 2, dem.shape  # 3 km at 10 m cells
+    assert dem[5:10, wd // 2].mean() > dem[-10:-5, wd // 2].mean() + 10, "row 0 should be the northern edge"
+    assert dem[h // 2, -10:-5].mean() > dem[h // 2, 5:10].mean() + 5, "east should be higher than west"
+    centre = float(dem[h // 2, wd // 2])
+    expect = 10 + 1000 * ((n - s) / 2) + 500 * ((e - w) / 2)
+    assert abs(centre - expect) < 1.5, (centre, expect)
+    assert (out / "dem_preview.png").exists()
+    print(f"ok  elevation grid {wd}x{h}: north-up, centre {centre:.1f} m (expected {expect:.1f})")
+
+
+def test_commons(tmp):
+    import fetch_commons
+
+    w, s, e, n = bbox_wsen(read_meta(GLB))
+    cx, cy = (w + e) / 2, (s + n) / 2
+
+    def fake_api(**p):
+        if p.get("list") == "geosearch":
+            return {"query": {"geosearch": [
+                {"title": "File:Black Star Square.jpg", "lat": cy, "lon": cx},
+                {"title": "File:Stadium.jpg", "lat": cy + 0.001, "lon": cx},
+                {"title": "File:Far away.jpg", "lat": cy + 0.5, "lon": cx}]}}
+        pages = [{"title": t, "imageinfo": [{"mime": "image/jpeg", "url": "https://x/" + t, "thumburl": "https://x/t/" + t,
+                                             "extmetadata": {"LicenseShortName": {"value": "CC BY-SA 4.0"},
+                                                             "Artist": {"value": "<a href='#'>Some Author</a>"}}}]}
+                 for t in p["titles"].split("|")]
+        return {"query": {"pages": pages}}
+
+    class Resp:
+        content = b"\xff\xd8\xff\xe0fakejpeg"
+        def raise_for_status(self): pass
+
+    argv = ["fetch_commons.py", "--glb", str(GLB), "--outdir", str(tmp / "commons")]
+    with mock.patch.object(fetch_commons, "api", fake_api), mock.patch.object(fetch_commons.requests, "get",
+                                                                            lambda *a, **k: Resp()), \
+            mock.patch.object(fetch_commons.time, "sleep", lambda *_: None), mock.patch.object(sys, "argv", argv):
+        fetch_commons.main()
+    idx = json.loads((tmp / "commons" / "index.json").read_text())
+    assert idx["count"] == 2, idx["count"]  # the far-away file is filtered out
+    assert idx["images"][0]["author"] == "Some Author" and idx["images"][0]["license"] == "CC BY-SA 4.0"
+    assert (tmp / "commons" / "0000.jpg").exists() and "Some Author" in (tmp / "commons" / "CREDITS.txt").read_text()
+    print("ok  commons: bbox filter, author/licence captured, files written")
+
+
 def test_discovery_parsing():
     legacy = {"results": [
         {"_id": "a", "uuid": "https://x/a.tif", "gsd": 0.1, "title": "A", "acquisition_end": "2023-05-01T00:00:00Z"},
@@ -177,6 +242,8 @@ if __name__ == "__main__":
         test_thinning()
         test_mosaic_alignment(d)
         test_alpha_priority_and_fill(d)
+        test_dem(d)
+        test_commons(d)
         test_contact_sheets(d)
         test_mapillary_without_token(d)
     print("ALL PASSED")

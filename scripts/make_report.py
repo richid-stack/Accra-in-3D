@@ -11,6 +11,8 @@ from pathlib import Path
 
 from PIL import Image
 
+Image.MAX_IMAGE_PIXELS = None  # the sharp ortho is >100 megapixels
+
 
 def find_all(root, pattern):
     return sorted(Path(root).rglob(pattern)) if Path(root).exists() else []
@@ -57,7 +59,23 @@ def main():
         lines.append(f"- ortho preview saved (full size {full[0]}x{full[1]})")
         break
 
-    idx = find_all(args.dl, "index.json")
+    dem_json = find_all(args.dl, "dem.json")
+    if dem_json:
+        d = json.loads(dem_json[0].read_text())
+        shutil.copy(dem_json[0], out / "dem.json")
+        lines += ["", "## Terrain relief (Copernicus DEM)"] + [f"- {k}: {v}" for k, v in d.items() if not isinstance(v, (list, dict))]
+        for pv in find_all(args.dl, "dem_preview.png"):
+            Image.open(pv).convert("RGB").save(out / "dem_preview.jpg", quality=88)
+            break
+    else:
+        lines += ["", "## Terrain relief", "- no dem.json produced (terrain stays flat)"]
+
+    com = [p for p in find_all(args.dl, "index.json") if "commons" in p.parts]
+    if com:
+        d = json.loads(com[0].read_text())
+        lines += ["", "## Wikimedia Commons photos", f"- downloaded: **{len(d.get('images', []))}** photos inside the map area"]
+
+    idx = [p for p in find_all(args.dl, "index.json") if "street" in p.parts]
     if idx:
         d = json.loads(idx[0].read_text())
         imgs = d.get("images", [])
@@ -70,12 +88,14 @@ def main():
                       f"- captured_at range (ms): {min(times) if times else '-'} .. {max(times) if times else '-'}"]
         (out / "street_index_summary.json").write_text(json.dumps({"count": len(imgs), "skipped": d.get("skipped")}))
 
-    sheets = sorted(find_all(args.dl, "area_*.jpg"), key=lambda p: -p.stat().st_size)[: args.max_sheets]
-    if sheets:
-        (out / "contact_sheets").mkdir()
-        for s in sheets:
-            shutil.copy(s, out / "contact_sheets" / s.name)
-        lines.append(f"- contact sheets included: {len(sheets)} (largest areas)")
+    for sub in ("contact_sheets", "contact_sheets_commons"):
+        sheets = sorted([p for p in find_all(args.dl, "area_*.jpg") if p.parent.name == sub],
+                        key=lambda p: -p.stat().st_size)[: args.max_sheets]
+        if sheets:
+            (out / sub).mkdir()
+            for s in sheets:
+                shutil.copy(s, out / sub / s.name)
+            lines.append(f"- {sub}: {len(sheets)} sheet(s) included (largest areas)")
 
     previews = find_all(args.dl, "preview_*.png")
     if previews:

@@ -150,7 +150,225 @@ def link_only(obj, coll):
     coll.objects.link(obj)
 
 
-# --------------------------------------------------------------------- main
+# ------------------------------------------------------------ real elevation
+def make_elev(dem, half_x, half_y):
+    """Bilinear ground height (m above sea level) at map position (x east, y north). dem row 0 = north."""
+    from scipy.ndimage import map_coordinates
+    h, w = dem.shape
+
+    def elev(x, y):
+        x, y = np.atleast_1d(np.asarray(x, np.float64)), np.atleast_1d(np.asarray(y, np.float64))
+        c = (x + half_x) / (2 * half_x) * (w - 1)
+        r = (half_y - y) / (2 * half_y) * (h - 1)
+        return map_coordinates(dem, [r, c], order=1, mode="nearest")
+    return elev
+
+
+def rebuild_terrain_grid(me, dem, half_x, half_y):
+    """Replace the flat slab by a regular grid mesh whose heights come from the elevation model."""
+    h, w = dem.shape
+    xs = np.linspace(-half_x, half_x, w)
+    ys = np.linspace(half_y, -half_y, h)
+    gx, gy = np.meshgrid(xs, ys)
+    verts = np.stack([gx.ravel(), gy.ravel(), dem.ravel()], axis=1)
+    idx = np.arange(h * w).reshape(h, w)
+    a, b, c, d = idx[:-1, :-1].ravel(), idx[:-1, 1:].ravel(), idx[1:, :-1].ravel(), idx[1:, 1:].ravel()
+    faces = np.concatenate([np.stack([a, c, b], 1), np.stack([b, c, d], 1)])  # counter-clockwise seen from above
+    me.clear_geometry()
+    me.from_pydata(verts.tolist(), [], faces.tolist())
+    me.update()
+
+
+def subdivide_long(bm, max_len, passes=6):
+    """Split long edges so flat layers have enough vertices to follow the terrain."""
+    for _ in range(passes):
+        bm.edges.ensure_lookup_table()
+        long_edges = [e for e in bm.edges if e.calc_length() > max_len]
+        if not long_edges:
+            break
+        bmesh.ops.subdivide_edges(bm, edges=long_edges, cuts=1, use_grid_fill=True)
+    bmesh.ops.triangulate(bm, faces=bm.faces[:])
+
+
+def lift_by_elevation(me, elev, extra=0.0):
+    """Drape a mesh: add the ground height under every vertex."""
+    co = np.empty(len(me.vertices) * 3, np.float32)
+    me.vertices.foreach_get("co", co)
+    co = co.reshape(-1, 3)
+    co[:, 2] += elev(co[:, 0], co[:, 1]) + extra
+    me.vertices.foreach_set("co", co.ravel())
+    me.update()
+
+
+def shift_pieces_by_elevation(me, elev):
+    """Move each separate piece (a building, a tree...) rigidly to the ground height under it."""
+    face_lab, n_pieces, loop_vi = face_islands(me)
+    co = np.empty(len(me.vertices) * 3, np.float32)
+    me.vertices.foreach_get("co", co)
+    co = co.reshape(-1, 3)
+    vlab = np.zeros(len(me.vertices), np.int64)
+    vlab[loop_vi] = np.repeat(face_lab, 3)
+    e = elev(co[:, 0], co[:, 1])
+    mean_e = np.bincount(vlab, weights=e, minlength=n_pieces) / np.maximum(np.bincount(vlab, minlength=n_pieces), 1)
+    co[:, 2] += mean_e[vlab]
+    me.vertices.foreach_set("co", co.ravel())
+    me.update()
+
+
+# ------------------------------------------------------------ look & shading
+def make_facade_material():
+    """Procedural plaster wall with a regular grid of windows, per-building colour and window spacing,
+    weathering and ground-level dirt. Reads the WallColor attribute (rgb = plaster, alpha = per-building seed)
+    and the WallUV map (u = metres along the wall, v = metres above ground)."""
+    m = bpy.data.materials.new("MAT_Facade_Procedural")
+    m.use_nodes = True
+    nt = m.node_tree
+    nodes, links = nt.nodes, nt.links
+    for n in list(nodes):
+        nodes.remove(n)
+
+    def math(op, a, b=None):
+        n = nodes.new("ShaderNodeMath")
+        n.operation = op
+        for i, val in enumerate((a, b)):
+            if val is None:
+                continue
+            if isinstance(val, (int, float)):
+                n.inputs[i].default_value = val
+            else:
+                links.new(val, n.inputs[i])
+        return n.outputs[0]
+
+    uvn = nodes.new("ShaderNodeUVMap")
+    uvn.uv_map = "WallUV"
+    sep = nodes.new("ShaderNodeSeparateXYZ")
+    links.new(uvn.outputs["UV"], sep.inputs["Vector"])
+    U, V = sep.outputs["X"], sep.outputs["Y"]
+    attr = nodes.new("ShaderNodeAttribute")
+    attr.attribute_name = "WallColor"
+    seed = attr.outputs["Alpha"]
+
+    period_u = math("ADD", math("MULTIPLY", seed, 2.0), 2.4)      # 2.4-4.4 m between windows
+    period_v = math("ADD", math("MULTIPLY", seed, 0.6), 2.9)      # 2.9-3.5 m storey height
+    fu = math("FRACT", math("DIVIDE", U, period_u))
+    fv = math("FRACT", math("DIVIDE", V, period_v))
+    mu = math("MULTIPLY", math("GREATER_THAN", fu, 0.27), math("LESS_THAN", fu, 0.73))
+    mv = math("MULTIPLY", math("GREATER_THAN", fv, 0.28), math("LESS_THAN", fv, 0.82))
+    above_ground = math("GREATER_THAN", V, 0.9)
+    window = math("MULTIPLY", math("MULTIPLY", mu, mv), above_ground)
+    # slightly larger rectangle = paint-coloured frame / sill around every window
+    fmu = math("MULTIPLY", math("GREATER_THAN", fu, 0.22), math("LESS_THAN", fu, 0.78))
+    fmv = math("MULTIPLY", math("GREATER_THAN", fv, 0.23), math("LESS_THAN", fv, 0.87))
+    frame = math("MULTIPLY", math("MULTIPLY", fmu, fmv), above_ground)
+
+    noise = nodes.new("ShaderNodeTexNoise")
+    noise.inputs["Scale"].default_value = 0.45
+    noise.inputs["Detail"].default_value = 6.0
+    links.new(uvn.outputs["UV"], noise.inputs["Vector"])
+    patch = nodes.new("ShaderNodeMapRange")
+    links.new(noise.outputs["Fac"], patch.inputs["Value"])
+    patch.inputs["To Min"].default_value, patch.inputs["To Max"].default_value = 0.72, 1.05
+    dirt = nodes.new("ShaderNodeMapRange")
+    links.new(V, dirt.inputs["Value"])
+    dirt.inputs["From Min"].default_value, dirt.inputs["From Max"].default_value = 0.0, 2.4
+    dirt.inputs["To Min"].default_value, dirt.inputs["To Max"].default_value = 0.6, 1.0
+    shade = math("MULTIPLY", patch.outputs["Result"], dirt.outputs["Result"])
+    tint = nodes.new("ShaderNodeVectorMath")
+    tint.operation = "SCALE"
+    links.new(attr.outputs["Color"], tint.inputs[0])
+    links.new(shade, tint.inputs["Scale"])
+
+    # frames: pale paint over the plaster
+    paint = nodes.new("ShaderNodeMix")
+    paint.data_type = "RGBA"
+    links.new(frame, paint.inputs[0])
+    links.new(tint.outputs["Vector"], paint.inputs[6])
+    paint.inputs[7].default_value = (0.62, 0.60, 0.55, 1.0)
+
+    # glass sits back from the wall: bump it in
+    bump = nodes.new("ShaderNodeBump")
+    bump.inputs["Strength"].default_value = 0.6
+    bump.inputs["Distance"].default_value = 0.08
+    links.new(math("SUBTRACT", 1.0, window), bump.inputs["Height"])
+
+    wall = nodes.new("ShaderNodeBsdfPrincipled")
+    links.new(paint.outputs[2], wall.inputs["Base Color"])
+    links.new(bump.outputs["Normal"], wall.inputs["Normal"])
+    wall.inputs["Roughness"].default_value = 0.88
+    glass = nodes.new("ShaderNodeBsdfPrincipled")
+    glass.inputs["Base Color"].default_value = (0.02, 0.03, 0.04, 1)
+    glass.inputs["Roughness"].default_value = 0.06
+    for k in ("Specular IOR Level", "Specular"):
+        if k in glass.inputs:
+            glass.inputs[k].default_value = 0.8
+            break
+    mix = nodes.new("ShaderNodeMixShader")
+    links.new(window, mix.inputs["Fac"])
+    links.new(wall.outputs["BSDF"], mix.inputs[1])
+    links.new(glass.outputs["BSDF"], mix.inputs[2])
+    out = nodes.new("ShaderNodeOutputMaterial")
+    links.new(mix.outputs["Shader"], out.inputs["Surface"])
+    return m
+
+
+def setup_sky(world, sun_elevation_deg=38.0, sun_rotation_deg=215.0):
+    """Physically based sky with a sun disc. Returns False if this Blender build lacks the node."""
+    try:
+        world.use_nodes = True
+        nodes, links = world.node_tree.nodes, world.node_tree.links
+        sky = nodes.new("ShaderNodeTexSky")
+        for kind in ("MULTIPLE_SCATTERING", "SINGLE_SCATTERING", "NISHITA"):
+            try:
+                sky.sky_type = kind
+                break
+            except TypeError:
+                continue
+        sky.sun_disc = True
+        sky.sun_elevation = np.radians(sun_elevation_deg)
+        sky.sun_rotation = np.radians(sun_rotation_deg)
+        for attr, val in (("altitude", 10.0), ("aerosol_density", 1.6), ("dust_density", 1.6)):  # a little tropical haze
+            if hasattr(sky, attr):
+                setattr(sky, attr, val)
+        links.new(sky.outputs["Color"], nodes["Background"].inputs["Color"])
+        nodes["Background"].inputs["Strength"].default_value = 1.0
+        return True
+    except Exception as exc:  # noqa: BLE001
+        log("sky node unavailable, using flat sky:", exc)
+        for n in [n for n in world.node_tree.nodes if n.bl_idname == "ShaderNodeTexSky"]:
+            world.node_tree.nodes.remove(n)
+        return False
+
+
+def street_candidates(road_obj, limit_m=900.0, top=12):
+    """Longest road pieces near the map centre -> [(length, start xy, unit direction xy)], longest first."""
+    me = road_obj.data
+    lab, n, loop_vi = face_islands(me)
+    co = np.empty(len(me.vertices) * 3, np.float32)
+    me.vertices.foreach_get("co", co)
+    xy = co.reshape(-1, 3)[:, :2].astype(np.float64)
+    vlab = np.zeros(len(me.vertices), np.int64)
+    vlab[loop_vi] = np.repeat(lab, 3)
+    found = []
+    for k in range(n):
+        p = xy[vlab == k]
+        if len(p) < 6:
+            continue
+        c = p.mean(axis=0)
+        if np.hypot(*c) > limit_m:
+            continue
+        w, v = np.linalg.eigh(np.cov((p - c).T))
+        axis = v[:, 1]
+        proj = (p - c) @ axis
+        lo, hi = float(proj.min()), float(proj.max())
+        length = hi - lo
+        for sign in (1.0, -1.0):  # drive in either direction
+            ax = axis * sign
+            start = c + ax * (-hi if sign < 0 else lo) + ax * 0.08 * length
+            found.append((length, start, ax))
+    found.sort(key=lambda t: -t[0])
+    return found[:top * 2]
+
+
 def main():
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else sys.argv[1:]
     ap = argparse.ArgumentParser()
@@ -162,6 +380,9 @@ def main():
     ap.add_argument("--no-glb", action="store_true")
     ap.add_argument("--samples", type=int, default=24)
     ap.add_argument("--res", type=int, default=1400)
+    ap.add_argument("--cams", default="", help="only render these previews, e.g. street,oblique")
+    ap.add_argument("--exposure", type=float, default=-3.5, help="render exposure in EV (the physical sky is very bright)")
+    ap.add_argument("--dem", default="", help="elevation grid from fetch_dem.py (reference/dem.npy)")
     args = ap.parse_args(argv)
 
     out = Path(args.out)
@@ -243,6 +464,29 @@ def main():
         me.update()
         log(f"flattened {name}: {before} -> {len(me.polygons)} faces ({n_pieces} pieces) at z={offset:.3f}-{offset + 0.02:.3f} m")
 
+    # ---- real terrain relief (Copernicus DEM): terrain becomes a grid, flat layers are draped onto it
+    elev = None
+    if args.dem and Path(args.dem).exists():
+        dem = np.load(args.dem).astype(np.float64)
+        elev = make_elev(dem, half_x, half_y)
+        log(f"dem: {dem.shape[1]}x{dem.shape[0]} cells, ground {dem.min():.1f}..{dem.max():.1f} m above sea level")
+        if "Terrain" in meshes:
+            rebuild_terrain_grid(meshes["Terrain"].data, dem, half_x, half_y)
+            meshes["Terrain"].data.polygons.foreach_set("use_smooth", np.ones(len(meshes["Terrain"].data.polygons), bool))
+        for name in FLATTEN:
+            if name not in meshes:
+                continue
+            me = meshes[name].data
+            bm = bmesh.new()
+            bm.from_mesh(me)
+            subdivide_long(bm, 12.0)
+            bm.to_mesh(me)
+            bm.free()
+            lift_by_elevation(me, elev, extra=0.08)  # a few cm above the terrain triangles so nothing z-fights
+            log(f"draped {name} on terrain ({len(me.polygons)} faces)")
+    else:
+        log("no elevation model - ground stays flat")
+
     # ---- ortho image + materials
     ortho_img = None
     if args.ortho and Path(args.ortho).exists():
@@ -253,7 +497,8 @@ def main():
         log("no ortho image - ground keeps flat colours")
 
     mat_ortho = make_material("MAT_Ortho_Aerial", image=ortho_img, uv_map="OrthoUV") if ortho_img else None
-    mat_wall = make_material("MAT_Wall_Placeholder", attr="WallColor", rough=0.9)
+    mat_wall_flat = make_material("MAT_Wall_Placeholder", attr="WallColor", rough=0.9)  # used for the glb export
+    mat_wall = make_facade_material()
     mat_roof_flat = make_material("MAT_Roof_Grey", color=(0.30, 0.28, 0.27), rough=0.9)
 
     rng = np.random.default_rng(7)
@@ -305,16 +550,36 @@ def main():
             idx = rng.choice(len(pal), size=n_comp, p=pw)
             jitter = rng.uniform(0.93, 1.07, size=(n_comp, 1))
             comp_rgb = np.clip(pal[idx] * jitter, 0, 1)
+            comp_seed = rng.uniform(0.0, 1.0, size=n_comp)          # alpha channel = per-building seed (window spacing)
             face_lab = lab[tri[:, 0]]
             face_rgb = srgb_to_linear(comp_rgb[face_lab])
             corner = np.repeat(face_rgb, 3, axis=0)
+            seed_corner = np.repeat(comp_seed[face_lab], 3)[:, None]
             col = me.color_attributes.new(name="WallColor", type="FLOAT_COLOR", domain="CORNER")
-            rgba = np.concatenate([corner, np.ones((len(corner), 1))], axis=1).astype(np.float32)
+            rgba = np.concatenate([corner, seed_corner], axis=1).astype(np.float32)
             col.data.foreach_set("color", rgba.ravel())
+
+            # facade coordinates: u = metres along the wall, v = metres above the building's ground
+            n_xy = nrm[:, :2]
+            norm = np.maximum(np.hypot(n_xy[:, 0], n_xy[:, 1]), 1e-6)
+            tx, ty = -n_xy[:, 1] / norm, n_xy[:, 0] / norm
+            lx, ly, lz = co[loop_vi, 0], co[loop_vi, 1], co[loop_vi, 2]
+            ftx, fty = np.repeat(tx, 3), np.repeat(ty, 3)
+            wall_u = np.where(np.repeat(is_roof, 3), lx, lx * ftx + ly * fty)
+            wall_v = np.where(np.repeat(is_roof, 3), ly, lz)
+            wuv = me.uv_layers.new(name="WallUV")
+            wuv.data.foreach_set("uv", np.stack([wall_u, wall_v], 1).astype(np.float32).ravel())
             obj["building_count"] = int(n_comp)
             log(f"buildings: {n_comp} separate buildings, {int(is_roof.sum())} roof faces")
         # 'keep' layers keep their imported flat-colour material
         me.update()
+
+    # ---- stand buildings, trees and landmarks on the real ground height
+    if elev is not None:
+        for name in ("Buildings", "Trees", "Monuments", "Old walls", "Substations"):
+            if name in meshes:
+                shift_pieces_by_elevation(meshes[name].data, elev)
+                log(f"stood {name} on the terrain")
 
     # ---- collections + names
     scene = bpy.context.scene
@@ -329,6 +594,8 @@ def main():
         obj.name = "ACC_" + name.replace(" ", "_")
         obj.data.name = obj.name + "_mesh"
         link_only(obj, colls[LAYERS[name][0]])
+        if name in FLATTEN:  # paint-like layers lying on the ground: they must not cast shadows (black strips beside roads)
+            obj.visible_shadow = False
 
     # ---- scene: units, sun, world, cameras
     scene.unit_settings.system = "METRIC"
@@ -338,21 +605,22 @@ def main():
     scene["accra_centre_latlon"] = [meta["centre"]["lat"], meta["centre"]["lon"]]
     scene["accra_note"] = "1 unit = 1 m, +X east, +Y north, ground at Z=0. Source: OpenStreetMap contributors (ODbL), Copernicus DEM, TerraPrinter."
 
-    sun = bpy.data.lights.new("Sun", "SUN")
-    sun.energy = 3.5
-    sun.angle = 0.02
-    sun_o = bpy.data.objects.new("Sun", sun)
-    sun_o.rotation_euler = (np.radians(48), np.radians(8), np.radians(125))
-    setup.objects.link(sun_o)
     world = bpy.data.worlds.new("World")
     world.use_nodes = True
     world.node_tree.nodes["Background"].inputs["Color"].default_value = (0.55, 0.70, 0.92, 1)
     world.node_tree.nodes["Background"].inputs["Strength"].default_value = 1.0
     scene.world = world
+    if not setup_sky(world):  # physically based sky + sun disc; plain sun lamp only if the sky node is missing
+        sun = bpy.data.lights.new("Sun", "SUN")
+        sun.energy = 3.5
+        sun.angle = 0.02
+        sun_o = bpy.data.objects.new("Sun", sun)
+        sun_o.rotation_euler = (np.radians(48), np.radians(8), np.radians(125))
+        setup.objects.link(sun_o)
 
     def add_cam(name, loc, target=None, ortho_scale=None, lens=30):
         cd = bpy.data.cameras.new(name)
-        cd.clip_start, cd.clip_end = 1, 20000
+        cd.clip_start, cd.clip_end = 0.3, 300000
         if ortho_scale:
             cd.type, cd.ortho_scale = "ORTHO", ortho_scale
         else:
@@ -366,7 +634,50 @@ def main():
         return co
 
     cam_top = add_cam("CAM_TopDown", (0, 0, 4000), ortho_scale=2 * half_x)
-    cam_obl = add_cam("CAM_Oblique", (-1150, -1750, 1150), target=(0, 0, 0), lens=28)
+    z0 = float(elev(0.0, 0.0)[0]) if elev is not None else 0.0
+    cam_obl = add_cam("CAM_Oblique", (-1150, -1750, 1150 + z0), target=(0, 0, z0), lens=28)
+    cams = [(cam_top, "preview_topdown.png", (args.res, args.res)),
+            (cam_obl, "preview_oblique.png", (args.res, args.res))]
+
+    # big dusty apron so the renders have ground out to the horizon (not part of the model)
+    bpy.ops.mesh.primitive_plane_add(size=400000, location=(0, 0, -0.3))
+    apron = bpy.context.active_object
+    apron.name = "SETUP_Apron"
+    apron.data.materials.append(make_material("MAT_Apron", color=srgb_to_linear((0.46, 0.38, 0.31)).tolist(), rough=1.0))
+    link_only(apron, setup)
+
+    # eye-level camera: of the longest streets near the centre take the one with the longest clear view
+    if "Roads" in meshes:
+        try:
+            bpy.context.view_layer.update()
+            dg = bpy.context.evaluated_depsgraph_get()
+
+            def ground_z(x, y):
+                return float(elev(x, y)[0]) if elev is not None else 0.0
+
+            best = None
+            for length, start, ax in street_candidates(meshes["Roads"]):
+                if length < 120:
+                    continue
+                eye = mathutils.Vector((float(start[0]), float(start[1]), ground_z(*start) + 1.7))
+                ahead = mathutils.Vector((float(ax[0]), float(ax[1]), 0.0))
+                hit, loc, *_ = scene.ray_cast(dg, eye, ahead, distance=500.0)
+                clear = (loc - eye).length if hit else 500.0
+                score = min(clear, 0.9 * length)
+                if best is None or score > best[0]:
+                    best = (score, eye, ahead, length)
+            if best is not None:
+                score, eye, ahead, length = best
+                tgt = eye + ahead * 80.0
+                tgt.z = ground_z(tgt.x, tgt.y) + 2.2
+                cam_street = add_cam("CAM_Street", tuple(eye), target=tuple(tgt), lens=24)
+                cams.append((cam_street, "preview_street.png", (int(args.res * 1.4), int(args.res * 0.8))))
+                log(f"street camera at ({eye.x:.0f}, {eye.y:.0f}), clear view {score:.0f} m, street {length:.0f} m long")
+        except Exception as exc:  # noqa: BLE001
+            log("street camera skipped:", exc)
+    if args.cams:
+        wanted = {c.strip() for c in args.cams.split(",")}
+        cams = [c for c in cams if any(w in c[1] for w in wanted)]
 
     # ---- save
     blend = out / "accra_city.blend"
@@ -377,23 +688,49 @@ def main():
     log("saved", blend, f"{blend.stat().st_size/1e6:.1f} MB")
 
     if not args.no_glb:
+        # procedural shaders cannot be exported: give the walls the flat per-building colour for the glb only
+        swapped = []
+        if "Buildings" in meshes:
+            bme = meshes["Buildings"].data
+            if len(bme.materials) > 1:
+                bme.materials[1] = mat_wall_flat
+                swapped.append(bme)
         try:
             bpy.ops.export_scene.gltf(filepath=str((out / "accra_city.glb").resolve()), export_format="GLB",
                                       export_image_format="JPEG", use_selection=False)
             log("exported glb", f"{(out / 'accra_city.glb').stat().st_size/1e6:.1f} MB")
         except Exception as exc:  # noqa: BLE001
             log("glb export failed:", exc)
+        for bme in swapped:
+            bme.materials[1] = mat_wall
 
     if not args.no_render:
         scene.render.engine = "CYCLES"
         scene.cycles.device = "CPU"
         scene.cycles.samples = args.samples
-        scene.cycles.use_denoising = False
-        scene.view_settings.view_transform = "Standard"
-        scene.render.resolution_x = scene.render.resolution_y = args.res
+        try:
+            scene.cycles.use_denoising = True
+            scene.cycles.denoiser = "OPENIMAGEDENOISE"
+        except Exception as exc:  # noqa: BLE001
+            scene.cycles.use_denoising = False
+            log("denoiser unavailable:", exc)
+        for vt in ("AgX", "Filmic", "Standard"):  # photographic tone mapping
+            try:
+                scene.view_settings.view_transform = vt
+                break
+            except TypeError:
+                continue
+        scene.view_settings.exposure = args.exposure
+        for look in ("AgX - Medium High Contrast", "Medium High Contrast", "AgX - Punchy"):
+            try:
+                scene.view_settings.look = look
+                break
+            except TypeError:
+                continue
         scene.render.image_settings.file_format = "PNG"
-        for cam, fname in ((cam_top, "preview_topdown.png"), (cam_obl, "preview_oblique.png")):
+        for cam, fname, (rx, ry) in cams:
             scene.camera = cam
+            scene.render.resolution_x, scene.render.resolution_y = rx, ry
             scene.render.filepath = str((out / fname).resolve())
             bpy.ops.render.render(write_still=True)
             log("rendered", fname)
