@@ -132,6 +132,7 @@ def test_commons(tmp):
             return {"query": {"geosearch": [
                 {"title": "File:Black Star Square.jpg", "lat": cy, "lon": cx},
                 {"title": "File:Stadium.jpg", "lat": cy + 0.001, "lon": cx},
+                {"title": "File:The National Archives UK - CO 1069-38-17.jpg", "lat": cy, "lon": cx},
                 {"title": "File:Far away.jpg", "lat": cy + 0.5, "lon": cx}]}}
         pages = [{"title": t, "imageinfo": [{"mime": "image/jpeg", "url": "https://x/" + t, "thumburl": "https://x/t/" + t,
                                              "extmetadata": {"LicenseShortName": {"value": "CC BY-SA 4.0"},
@@ -149,7 +150,7 @@ def test_commons(tmp):
             mock.patch.object(fetch_commons.time, "sleep", lambda *_: None), mock.patch.object(sys, "argv", argv):
         fetch_commons.main()
     idx = json.loads((tmp / "commons" / "index.json").read_text())
-    assert idx["count"] == 2, idx["count"]  # the far-away file is filtered out
+    assert idx["count"] == 2, idx["count"]  # far-away file and the archive scan are filtered out
     assert idx["images"][0]["author"] == "Some Author" and idx["images"][0]["license"] == "CC BY-SA 4.0"
     assert (tmp / "commons" / "0000.jpg").exists() and "Some Author" in (tmp / "commons" / "CREDITS.txt").read_text()
     print("ok  commons: bbox filter, author/licence captured, files written")

@@ -311,6 +311,158 @@ def make_facade_material():
     return m
 
 
+def make_ground_material(image, uv_map):
+    """Aerial photo as base colour plus fine procedural grit (the photo is only ~30 cm/pixel, far too soft
+    when the camera is at eye level). Object-space noise: no UVs needed, never repeats visibly."""
+    m = bpy.data.materials.new("MAT_Ortho_Aerial")
+    m.use_nodes = True
+    nodes, links = m.node_tree.nodes, m.node_tree.links
+    bsdf = nodes["Principled BSDF"]
+    bsdf.inputs["Roughness"].default_value = 0.93
+    for k in ("Specular IOR Level", "Specular"):
+        if k in bsdf.inputs:
+            bsdf.inputs[k].default_value = 0.1
+            break
+    uv = nodes.new("ShaderNodeUVMap")
+    uv.uv_map = uv_map
+    tex = nodes.new("ShaderNodeTexImage")
+    tex.image = image
+    tex.extension = "EXTEND"
+    links.new(uv.outputs["UV"], tex.inputs["Vector"])
+    coord = nodes.new("ShaderNodeTexCoord")
+
+    def noise(scale, detail, lo, hi):
+        n = nodes.new("ShaderNodeTexNoise")
+        n.inputs["Scale"].default_value = scale
+        n.inputs["Detail"].default_value = detail
+        links.new(coord.outputs["Object"], n.inputs["Vector"])
+        r = nodes.new("ShaderNodeMapRange")
+        r.inputs["To Min"].default_value, r.inputs["To Max"].default_value = lo, hi
+        links.new(n.outputs["Fac"], r.inputs["Value"])
+        return n, r.outputs["Result"]
+
+    n_grit, grit = noise(34.0, 10.0, 0.80, 1.20)     # ~3 cm grain
+    _, patch = noise(1.4, 4.0, 0.86, 1.14)           # ~70 cm stains and patches
+    col = tex.outputs["Color"]
+    for val in (grit, patch):
+        mix = nodes.new("ShaderNodeMix")
+        mix.data_type = "RGBA"
+        mix.blend_type = "MULTIPLY"
+        mix.inputs[0].default_value = 1.0
+        links.new(col, mix.inputs[6])
+        links.new(val, mix.inputs[7])
+        col = mix.outputs[2]
+    links.new(col, bsdf.inputs["Base Color"])
+    bump = nodes.new("ShaderNodeBump")
+    bump.inputs["Strength"].default_value = 0.25
+    bump.inputs["Distance"].default_value = 0.02
+    links.new(n_grit.outputs["Fac"], bump.inputs["Height"])
+    links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+    return m
+
+
+def make_tree_materials():
+    """(procedural leaf, procedural trunk, flat leaf, flat trunk). The flat ones are used for the glb export."""
+    leaf_rgb, trunk_rgb = (0.08, 0.21, 0.045), (0.11, 0.07, 0.04)
+    leaf = bpy.data.materials.new("MAT_Leaves")
+    leaf.use_nodes = True
+    nodes, links = leaf.node_tree.nodes, leaf.node_tree.links
+    bsdf = nodes["Principled BSDF"]
+    bsdf.inputs["Roughness"].default_value = 0.75
+    info = nodes.new("ShaderNodeObjectInfo")
+    coord = nodes.new("ShaderNodeTexCoord")
+    noise = nodes.new("ShaderNodeTexNoise")
+    noise.inputs["Scale"].default_value = 1.6
+    noise.inputs["Detail"].default_value = 8.0
+    links.new(coord.outputs["Object"], noise.inputs["Vector"])
+    hue = nodes.new("ShaderNodeMix")
+    hue.data_type = "RGBA"
+    hue.inputs[6].default_value = (0.05, 0.20, 0.035, 1.0)
+    hue.inputs[7].default_value = (0.20, 0.28, 0.05, 1.0)
+    links.new(info.outputs["Random"], hue.inputs[0])
+    clump = nodes.new("ShaderNodeMapRange")
+    clump.inputs["To Min"].default_value, clump.inputs["To Max"].default_value = 0.55, 1.25
+    links.new(noise.outputs["Fac"], clump.inputs["Value"])
+    mul = nodes.new("ShaderNodeMix")
+    mul.data_type = "RGBA"
+    mul.blend_type = "MULTIPLY"
+    mul.inputs[0].default_value = 1.0
+    links.new(hue.outputs[2], mul.inputs[6])
+    links.new(clump.outputs["Result"], mul.inputs[7])
+    links.new(mul.outputs[2], bsdf.inputs["Base Color"])
+    leaf_bump = nodes.new("ShaderNodeBump")                       # leafy micro-relief
+    leaf_bump.inputs["Strength"].default_value = 0.6
+    leaf_bump.inputs["Distance"].default_value = 0.15
+    fine = nodes.new("ShaderNodeTexNoise")
+    fine.inputs["Scale"].default_value = 9.0
+    fine.inputs["Detail"].default_value = 6.0
+    links.new(coord.outputs["Object"], fine.inputs["Vector"])
+    links.new(fine.outputs["Fac"], leaf_bump.inputs["Height"])
+    links.new(leaf_bump.outputs["Normal"], bsdf.inputs["Normal"])
+    trunk = make_material("MAT_Trunk", color=trunk_rgb, rough=0.9)
+    return leaf, trunk, make_material("MAT_Leaves_Flat", color=leaf_rgb, rough=0.8), make_material("MAT_Trunk_Flat", color=trunk_rgb, rough=0.9)
+
+
+def make_tree_variants(rng, mats, n=6):
+    """Low-poly broadleaf trees of height 1: a trunk and 3-5 lumpy canopy blobs. Returns meshes."""
+    variants = []
+    for vi in range(n):
+        bm = bmesh.new()
+        h_trunk = rng.uniform(0.32, 0.45)
+        r_tr = rng.uniform(0.020, 0.030)
+        bmesh.ops.create_cone(bm, cap_ends=True, segments=7, radius1=r_tr * 1.5, radius2=r_tr,
+                              depth=h_trunk, matrix=mathutils.Matrix.Translation((0, 0, h_trunk / 2)))
+        trunk_faces = set(bm.faces)
+        for _ in range(int(rng.integers(3, 6))):
+            r = rng.uniform(0.17, 0.27)
+            ang, dist = rng.uniform(0, 6.283), rng.uniform(0.0, 0.16)
+            c = (np.cos(ang) * dist, np.sin(ang) * dist, rng.uniform(0.62, 0.86))
+            geo = bmesh.ops.create_icosphere(bm, subdivisions=3, radius=r, matrix=mathutils.Matrix.Translation(c))
+            ph = rng.uniform(0, 6.283, 3)
+            for v in geo["verts"]:
+                d = (v.co - mathutils.Vector(c))
+                bump = 1.0 + 0.16 * (np.sin(5.3 * d.x + ph[0]) * np.sin(4.7 * d.y + ph[1]) + np.sin(6.1 * d.z + ph[2])) \
+                    + 0.07 * (np.sin(19.0 * d.x + ph[2]) * np.sin(17.0 * d.y + ph[0]) + np.sin(21.0 * d.z + ph[1]))
+                v.co = (c[0] + d.x * float(bump), c[1] + d.y * float(bump), c[2] + d.z * float(bump) * 0.82)
+        for f in bm.faces:
+            is_trunk = f in trunk_faces
+            f.material_index = 1 if is_trunk else 0
+            f.smooth = not is_trunk
+        me = bpy.data.meshes.new(f"TreeVariant_{vi}")
+        bm.to_mesh(me)
+        bm.free()
+        me.materials.append(mats[0])
+        me.materials.append(mats[1])
+        variants.append(me)
+    return variants
+
+
+def scatter_trees(tree_obj, elev, coll, rng, mats):
+    """Replace TerraPrinter's identical print-scale tree symbols with varied, real-scale trees at the same spots."""
+    me = tree_obj.data
+    lab, n, loop_vi = face_islands(me)
+    co = np.empty(len(me.vertices) * 3, np.float32)
+    me.vertices.foreach_get("co", co)
+    co = co.reshape(-1, 3).astype(np.float64)
+    vlab = np.zeros(len(me.vertices), np.int64)
+    vlab[loop_vi] = np.repeat(lab, 3)
+    cnt = np.maximum(np.bincount(vlab, minlength=n), 1)
+    cx = np.bincount(vlab, weights=co[:, 0], minlength=n) / cnt
+    cy = np.bincount(vlab, weights=co[:, 1], minlength=n) / cnt
+    gz = elev(cx, cy) if elev is not None else np.zeros(n)
+    variants = make_tree_variants(rng, mats)
+    heights = rng.uniform(7.0, 14.0, n)
+    rots = rng.uniform(0, 6.283, n)
+    stretch = rng.uniform(0.85, 1.25, n)
+    for i in range(n):
+        o = bpy.data.objects.new(f"ACC_Tree_{i:04d}", variants[i % len(variants)])
+        o.location = (cx[i], cy[i], gz[i])
+        o.rotation_euler = (0, 0, rots[i])
+        o.scale = (heights[i] * stretch[i], heights[i] * stretch[i], heights[i])
+        coll.objects.link(o)
+    return n
+
+
 def setup_sky(world, sun_elevation_deg=38.0, sun_rotation_deg=215.0):
     """Physically based sky with a sun disc. Returns False if this Blender build lacks the node."""
     try:
@@ -496,7 +648,8 @@ def main():
     else:
         log("no ortho image - ground keeps flat colours")
 
-    mat_ortho = make_material("MAT_Ortho_Aerial", image=ortho_img, uv_map="OrthoUV") if ortho_img else None
+    mat_ortho = make_ground_material(ortho_img, "OrthoUV") if ortho_img else None
+    mat_ortho_flat = make_material("MAT_Ortho_Flat", image=ortho_img, uv_map="OrthoUV") if ortho_img else None  # glb export
     mat_wall_flat = make_material("MAT_Wall_Placeholder", attr="WallColor", rough=0.9)  # used for the glb export
     mat_wall = make_facade_material()
     mat_roof_flat = make_material("MAT_Roof_Grey", color=(0.30, 0.28, 0.27), rough=0.9)
@@ -576,7 +729,7 @@ def main():
 
     # ---- stand buildings, trees and landmarks on the real ground height
     if elev is not None:
-        for name in ("Buildings", "Trees", "Monuments", "Old walls", "Substations"):
+        for name in ("Buildings", "Monuments", "Old walls", "Substations"):
             if name in meshes:
                 shift_pieces_by_elevation(meshes[name].data, elev)
                 log(f"stood {name} on the terrain")
@@ -596,6 +749,13 @@ def main():
         link_only(obj, colls[LAYERS[name][0]])
         if name in FLATTEN:  # paint-like layers lying on the ground: they must not cast shadows (black strips beside roads)
             obj.visible_shadow = False
+
+    # ---- trees: replace the identical print symbols with varied real-scale trees on the ground
+    tree_mats = make_tree_materials()
+    if "Trees" in meshes:
+        n_trees = scatter_trees(meshes["Trees"], elev, colls[LAYERS["Trees"][0]], np.random.default_rng(23), tree_mats[:2])
+        bpy.data.objects.remove(meshes.pop("Trees"))
+        log(f"trees: {n_trees} real-scale trees (7-14 m) at the OpenStreetMap tree positions")
 
     # ---- scene: units, sun, world, cameras
     scene.unit_settings.system = "METRIC"
@@ -688,21 +848,24 @@ def main():
     log("saved", blend, f"{blend.stat().st_size/1e6:.1f} MB")
 
     if not args.no_glb:
-        # procedural shaders cannot be exported: give the walls the flat per-building colour for the glb only
+        # procedural shaders cannot be exported: swap in flat/plain equivalents for the glb only
+        mapping = {mat_wall: mat_wall_flat, tree_mats[0]: tree_mats[2], tree_mats[1]: tree_mats[3]}
+        if mat_ortho is not None:
+            mapping[mat_ortho] = mat_ortho_flat
         swapped = []
-        if "Buildings" in meshes:
-            bme = meshes["Buildings"].data
-            if len(bme.materials) > 1:
-                bme.materials[1] = mat_wall_flat
-                swapped.append(bme)
+        for sme in bpy.data.meshes:
+            for i, m in enumerate(sme.materials):
+                if m in mapping:
+                    sme.materials[i] = mapping[m]
+                    swapped.append((sme, i, m))
         try:
             bpy.ops.export_scene.gltf(filepath=str((out / "accra_city.glb").resolve()), export_format="GLB",
                                       export_image_format="JPEG", use_selection=False)
             log("exported glb", f"{(out / 'accra_city.glb').stat().st_size/1e6:.1f} MB")
         except Exception as exc:  # noqa: BLE001
             log("glb export failed:", exc)
-        for bme in swapped:
-            bme.materials[1] = mat_wall
+        for sme, i, m in swapped:
+            sme.materials[i] = m
 
     if not args.no_render:
         scene.render.engine = "CYCLES"

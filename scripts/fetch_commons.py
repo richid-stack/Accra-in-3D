@@ -34,6 +34,25 @@ def api(**params):
     raise RuntimeError("Wikimedia API kept refusing")
 
 
+# Historic scans and archive dumps are not useful as a reference for how the streets look today.
+SKIP_TITLE = re.compile(r"national archives|\bCO 1069\b|archive|scan|map of|plan of|drawing|stamp|coin|banknote|flag of|logo|"
+                        r"coat of arms|diagram|poster|screenshot", re.I)
+
+
+def download(url):
+    """GET with patient back-off: Wikimedia answers 429 when it is asked too fast."""
+    for attempt in range(7):
+        r = requests.get(url, headers=UA, timeout=90)
+        code = getattr(r, "status_code", 200)
+        if code in (429, 503):
+            wait = getattr(r, "headers", {}).get("Retry-After", "")
+            time.sleep(min(int(wait) if str(wait).isdigit() else 8 * (attempt + 1), 90))
+            continue
+        r.raise_for_status()
+        return r.content
+    raise RuntimeError("still rate-limited after 7 tries")
+
+
 def strip_html(s):
     return html.unescape(re.sub(r"<[^>]+>", "", s or "")).strip()
 
@@ -62,6 +81,8 @@ def main():
     outdir.mkdir(parents=True, exist_ok=True)
     hits = geosearch(bbox_wsen(read_meta(args.glb)), 500)
     print(f"{len(hits)} geotagged Commons files inside the map area")
+    hits = [h for h in hits if not SKIP_TITLE.search(h["title"])]
+    print(f"{len(hits)} left after dropping archive scans, maps, logos and the like")
     hits = hits[: args.max_images]
 
     index, credits = [], []
@@ -77,9 +98,7 @@ def main():
             n = len(index)
             path = outdir / f"{n:04d}.jpg"
             try:
-                r = requests.get(ii.get("thumburl") or ii["url"], headers=UA, timeout=90)
-                r.raise_for_status()
-                path.write_bytes(r.content)
+                path.write_bytes(download(ii.get("thumburl") or ii["url"]))
             except Exception as exc:  # noqa: BLE001
                 print(f"  skip {h['title']}: {type(exc).__name__}: {exc}")
                 continue
@@ -89,7 +108,7 @@ def main():
             index.append({"id": f"commons{n:04d}", "title": h["title"], "lat": h["lat"], "lon": h["lon"], "compass": 0,
                           "pano": False, "file": path.name, "license": lic, "author": author})
             credits.append(f"{path.name}: {h['title']} - {author} - {lic}")
-            time.sleep(0.2)
+            time.sleep(1.0)  # be gentle: ~1 request per second
     (outdir / "index.json").write_text(json.dumps({"count": len(index), "images": index}))
     (outdir / "CREDITS.txt").write_text("\n".join(credits) + "\n")
     print(f"downloaded {len(index)} photos to {outdir}")
